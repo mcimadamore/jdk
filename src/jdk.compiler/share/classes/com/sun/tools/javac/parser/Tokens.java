@@ -96,9 +96,15 @@ public class Tokens {
     public interface PredicateToken extends Predicate<Token> {
         EnumSet<TokenKind> kinds();
 
-        static PredicateToken of(TokenKind... alternatives) {
+        static PredicateToken of(PredicateToken... alternatives) {
             EnumSet<TokenKind> kinds = EnumSet.noneOf(TokenKind.class);
-            Collections.addAll(kinds, alternatives);
+            for (PredicateToken alternative : alternatives) {
+                if (alternative instanceof TokenKind kind) {
+                    kinds.add(kind);
+                } else {
+                    kinds.addAll(alternative.kinds());
+                }
+            }
             return of(kinds);
         }
 
@@ -128,7 +134,7 @@ public class Tokens {
         }
 
         @Override
-        default Predicate<Token> negate() {
+        default PredicateToken negate() {
             return of(EnumSet.complementOf(kinds()));
         }
 
