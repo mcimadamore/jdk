@@ -37,11 +37,9 @@ import com.sun.source.tree.MemberReferenceTree.ReferenceMode;
 import com.sun.source.tree.ModuleTree.ModuleKind;
 
 import com.sun.tools.javac.code.*;
-import com.sun.tools.javac.code.FlagsEnum;
 import com.sun.tools.javac.code.Source.Feature;
 import com.sun.tools.javac.file.PathFileObject;
 import com.sun.tools.javac.parser.Tokens.*;
-import com.sun.tools.javac.parser.Tokens.Comment.CommentStyle;
 import com.sun.tools.javac.resources.CompilerProperties.Errors;
 import com.sun.tools.javac.resources.CompilerProperties.Fragments;
 import com.sun.tools.javac.resources.CompilerProperties.LintWarnings;
@@ -54,7 +52,6 @@ import com.sun.tools.javac.util.JCDiagnostic.Error;
 import com.sun.tools.javac.util.JCDiagnostic.Fragment;
 import com.sun.tools.javac.util.List;
 
-import static com.sun.tools.javac.code.Flags.asFlagSet;
 import static com.sun.tools.javac.parser.Tokens.TokenKind.*;
 import static com.sun.tools.javac.parser.Tokens.TokenKind.ASSERT;
 import static com.sun.tools.javac.parser.Tokens.TokenKind.CASE;
@@ -63,7 +60,7 @@ import static com.sun.tools.javac.parser.Tokens.TokenKind.EQ;
 import static com.sun.tools.javac.parser.Tokens.TokenKind.GT;
 import static com.sun.tools.javac.parser.Tokens.TokenKind.IMPORT;
 import static com.sun.tools.javac.parser.Tokens.TokenKind.LT;
-import static com.sun.tools.javac.parser.Tokens.TokenKind.SYNCHRONIZED;
+
 import com.sun.tools.javac.parser.VirtualParser.VirtualScanner;
 import static com.sun.tools.javac.tree.JCTree.Tag.*;
 import static com.sun.tools.javac.resources.CompilerProperties.Fragments.ImplicitAndExplicitNotAllowed;
@@ -1918,238 +1915,185 @@ public class JavacParser implements Parser {
     /**
      * If we see an identifier followed by a '&lt;' it could be an unbound
      * method reference or a binary expression. To disambiguate, look for a
-     * matching '&gt;' and see if the subsequent terminal is either '.' or '::'.
+     * matching '&gt;' followed by '.', '[' or '::'.
      */
-    @SuppressWarnings("fallthrough")
     boolean isParameterizedTypePrefix() {
-        int pos = 0, depth = 0;
-        outer: for (Token t = S.token(pos) ; ; t = S.token(++pos)) {
-            switch (t.kind) {
-                case IDENTIFIER: case UNDERSCORE: case QUES: case EXTENDS: case SUPER:
-                case DOT: case RBRACKET: case LBRACKET: case COMMA:
-                case BYTE: case SHORT: case INT: case LONG: case FLOAT:
-                case DOUBLE: case BOOLEAN: case CHAR:
-                case MONKEYS_AT:
-                    break;
-
-                case LPAREN:
-                    // skip annotation values
-                    int nesting = 0;
-                    for (; ; pos++) {
-                        TokenKind tk2 = S.token(pos).kind;
-                        switch (tk2) {
-                            case EOF:
-                                return false;
-                            case LPAREN:
-                                nesting++;
-                                break;
-                            case RPAREN:
-                                nesting--;
-                                if (nesting == 0) {
-                                    continue outer;
-                                }
-                                break;
-                        }
-                    }
-
-                case LT:
-                    depth++; break;
-                case GTGTGT:
-                    depth--;
-                case GTGT:
-                    depth--;
-                case GT:
-                    depth--;
-                    if (depth == 0) {
-                        TokenKind nextKind = S.token(pos + 1).kind;
-                        return
-                            nextKind == TokenKind.DOT ||
-                            nextKind == TokenKind.LBRACKET ||
-                            nextKind == TokenKind.COLCOL;
-                    }
-                    break;
-                default:
-                    return false;
+        Lookahead look = new Lookahead();
+        look.genericDepth = 1; // The parser is on the initial '<'.
+        while (look.next()) {
+            if (look.genericDepth < 0 || look.bracketDepth < 0 || !look.seenType ||
+                    (look.match(LBRACKET) && !look.match(LBRACKET, RBRACKET))) {
+                return false;
+            }
+            if (look.genericDepth == 0) {
+                return look.match(GENERIC_TYPE_END, TYPE_PREFIX_FOLLOW);
             }
         }
+        return false;
     }
 
-    /**
-     * If we see an identifier followed by a '&lt;' it could be an unbound
-     * method reference or a binary expression. To disambiguate, look for a
-     * matching '&gt;' and see if the subsequent terminal is either '.' or '::'.
-     */
-    @SuppressWarnings("fallthrough")
+    private final Predicate<TokenKind> GENERIC_TYPE_END = GT.or(GTGT).or(GTGTGT);
+    private final Predicate<TokenKind> PRIMITIVE_TYPE = BYTE.or(SHORT).or(INT).or(LONG).or(FLOAT)
+            .or(DOUBLE).or(BOOLEAN).or(CHAR).or(VOID);
+    private final Predicate<TokenKind> DEFINITE_TYPE_END = PRIMITIVE_TYPE.or(RBRACKET).or(GENERIC_TYPE_END);
+
+    /** Continuation following type_end param_name at the current lookahead. */
+    private boolean lambdaParamCont(Lookahead look) {
+        int lookahead = look.pos + 2;
+        return peekToken(lookahead, LBRACKET, RBRACKET) ||
+                peekToken(lookahead, MONKEYS_AT) ||
+                peekToken(lookahead, COMMA) ||
+                peekToken(lookahead, RPAREN, ARROW);
+    }
+
+    /** Classify a parenthesized prefix without consuming parser tokens. */
     ParensResult analyzeParens() {
-        int depth = 0;
-        boolean type = false;
-        ParensResult defaultResult = ParensResult.PARENS;
-        outer: for (int lookahead = 0; ; lookahead++) {
-            TokenKind tk = S.token(lookahead).kind;
-            switch (tk) {
-                case COMMA:
-                    type = true;
-                case EXTENDS: case SUPER: case DOT: case AMP:
-                    //skip
-                    break;
-                case QUES:
-                    if (peekToken(lookahead, EXTENDS) ||
-                            peekToken(lookahead, SUPER)) {
-                        //wildcards
-                        type = true;
-                    }
-                    break;
-                case BYTE: case SHORT: case INT: case LONG: case FLOAT:
-                case DOUBLE: case BOOLEAN: case CHAR: case VOID:
-                    if (peekToken(lookahead, RPAREN)) {
-                        //Type, ')' -> cast
-                        return ParensResult.CAST;
-                    } else if (peekToken(lookahead, LAX_IDENTIFIER)) {
-                        //Type, Identifier/'_'/'assert'/'enum' -> explicit lambda
-                        return ParensResult.EXPLICIT_LAMBDA;
-                    }
-                    break;
-                case LPAREN:
-                    if (lookahead != 0) {
-                        // '(' in a non-starting position -> parens
-                        return ParensResult.PARENS;
-                    } else if (peekToken(lookahead, RPAREN)) {
-                        // '(', ')' -> explicit lambda
-                        return ParensResult.EXPLICIT_LAMBDA;
-                    }
-                    break;
-                case RPAREN:
-                    // if we have seen something that looks like a type,
-                    // then it's a cast expression
-                    if (type) return ParensResult.CAST;
-                    // otherwise, disambiguate cast vs. parenthesized expression
-                    // based on subsequent token.
-                    switch (S.token(lookahead + 1).kind) {
-                        /*case PLUSPLUS: case SUBSUB: */
-                        case BANG: case TILDE:
-                        case LPAREN: case THIS: case SUPER:
-                        case INTLITERAL: case LONGLITERAL: case FLOATLITERAL:
-                        case DOUBLELITERAL: case CHARLITERAL: case STRINGLITERAL:
-                        case STRINGFRAGMENT:
-                        case TRUE: case FALSE: case NULL:
-                        case NEW: case IDENTIFIER: case ASSERT: case ENUM: case UNDERSCORE:
-                        case SWITCH:
-                        case BYTE: case SHORT: case CHAR: case INT:
-                        case LONG: case FLOAT: case DOUBLE: case BOOLEAN: case VOID:
-                            return ParensResult.CAST;
-                        default:
-                            return defaultResult;
-                    }
-                case UNDERSCORE:
-                case ASSERT:
-                case ENUM:
-                case IDENTIFIER:
-                    if (peekToken(lookahead, LAX_IDENTIFIER)) {
-                        // Identifier, Identifier/'_'/'assert'/'enum' -> explicit lambda
-                        return ParensResult.EXPLICIT_LAMBDA;
-                    } else if (peekToken(lookahead, RPAREN, ARROW)) {
-                        // Identifier, ')' '->' -> implicit lambda
-                        return !isMode(NOLAMBDA) ? ParensResult.IMPLICIT_LAMBDA
-                                                 : ParensResult.PARENS;
-                    } else if (depth == 0 && peekToken(lookahead, COMMA)) {
-                        defaultResult = ParensResult.IMPLICIT_LAMBDA;
-                    }
-                    type = false;
-                    break;
-                case FINAL:
-                case ELLIPSIS:
-                    //those can only appear in explicit lambdas
-                    return ParensResult.EXPLICIT_LAMBDA;
-                case MONKEYS_AT:
-                    type = true;
-                    lookahead = skipAnnotation(lookahead);
-                    break;
-                case LBRACKET:
-                    if (peekToken(lookahead, RBRACKET, LAX_IDENTIFIER)) {
-                        // '[', ']', Identifier/'_'/'assert'/'enum' -> explicit lambda
-                        return ParensResult.EXPLICIT_LAMBDA;
-                    } else if (peekToken(lookahead, RBRACKET, RPAREN) ||
-                            peekToken(lookahead, RBRACKET, AMP)) {
-                        // '[', ']', ')' -> cast
-                        // '[', ']', '&' -> cast (intersection type)
-                        return ParensResult.CAST;
-                    } else if (peekToken(lookahead, RBRACKET)) {
-                        //consume the ']' and skip
-                        type = true;
-                        lookahead++;
-                        break;
-                    } else {
-                        return ParensResult.PARENS;
-                    }
-                case LT:
-                    depth++; break;
-                case GTGTGT:
-                    depth--;
-                case GTGT:
-                    depth--;
-                case GT:
-                    depth--;
-                    if (depth == 0) {
-                        if (peekToken(lookahead, RPAREN) ||
-                                peekToken(lookahead, AMP)) {
-                            // '>', ')' -> cast
-                            // '>', '&' -> cast
-                            return ParensResult.CAST;
-                        } else if (peekToken(lookahead, LAX_IDENTIFIER, COMMA) ||
-                                peekToken(lookahead, LAX_IDENTIFIER, RPAREN, ARROW) ||
-                                peekToken(lookahead, ELLIPSIS)) {
-                            // '>', Identifier/'_'/'assert'/'enum', ',' -> explicit lambda
-                            // '>', Identifier/'_'/'assert'/'enum', ')', '->' -> explicit lambda
-                            // '>', '...' -> explicit lambda
-                            return ParensResult.EXPLICIT_LAMBDA;
-                        }
-                        //it looks a type, but could still be (i) a cast to generic type,
-                        //(ii) an unbound method reference or (iii) an explicit lambda
-                        type = true;
-                        break;
-                    } else if (depth < 0) {
-                        //unbalanced '<', '>' - not a generic type
-                        return ParensResult.PARENS;
-                    }
-                    break;
-                default:
-                    //this includes EOF
-                    return defaultResult;
+        Lookahead look = new Lookahead();
+        boolean allowLambda = !isMode(NOLAMBDA);
+        boolean seenImplicitParam = false;
+        while (look.next()) {
+            if (look.genericDepth < 0 || look.bracketDepth < 0 || !look.seenType ||
+                    (look.match(LBRACKET) && !look.match(LBRACKET, RBRACKET))) {
+                return ParensResult.PARENS;
             }
-        }
-    }
-
-    private int skipAnnotation(int lookahead) {
-        lookahead += 1; //skip '@'
-        while (peekToken(lookahead, DOT)) {
-            lookahead += 2;
-        }
-        if (peekToken(lookahead, LPAREN)) {
-            lookahead++;
-            //skip annotation values
-            int nesting = 0;
-            for (; ; lookahead++) {
-                TokenKind tk2 = S.token(lookahead).kind;
-                switch (tk2) {
-                    case EOF:
-                        return lookahead;
-                    case LPAREN:
-                        nesting++;
-                        break;
-                    case RPAREN:
-                        nesting--;
-                        if (nesting == 0) {
-                            return lookahead;
-                        }
-                    break;
+            if (look.genericDepth == 0) {
+                if (allowLambda) {
+                    if ((look.pos == 0 && look.match(RPAREN)) ||
+                            look.match(FINAL) || look.match(ELLIPSIS) ||
+                            look.match(TYPE_END_NO_GENERIC, PARAM_NAME) ||
+                            (look.match(TYPE_END, PARAM_NAME) && lambdaParamCont(look))) {
+                        return ParensResult.EXPLICIT_LAMBDA;
+                    }
+                    if (look.match(PARAM_NAME, COMMA) || look.match(PARAM_NAME, RPAREN, ARROW)) {
+                        seenImplicitParam = true;
+                        continue;
+                    }
+                }
+                if ((look.seenAnnotation && look.match(RPAREN)) ||
+                        look.match(DEFINITE_TYPE_END, CAST_END) ||
+                        look.match(TYPE_END, RPAREN, CAST_SUFFIX)) {
+                    return ParensResult.CAST;
                 }
             }
+            if (look.parensDepth > 0) {
+                // nested open parens, this is an expression
+                return ParensResult.PARENS;
+            } else if (look.match(RPAREN)) {
+                // found matching closing parens, we should stop
+                break;
+            }
         }
-        return lookahead;
+        return seenImplicitParam ?
+                ParensResult.IMPLICIT_LAMBDA :
+                ParensResult.PARENS;
+    }
+
+    /** State for looking past the parser's current token, without consuming tokens. */
+    private final class Lookahead {
+        // Like peekToken: the token being inspected is at S.token(pos + 1).
+        int pos;
+        TokenKind kind;
+        int genericDepth;
+        int parensDepth;
+        int bracketDepth;
+        boolean seenAnnotation;
+        boolean seenType;
+
+        Lookahead() {
+            this(1);
+        }
+
+        Lookahead(int start) {
+            pos = start - 2;
+        }
+
+        /** Match a sequence from the cached current token without advancing. */
+        boolean match(Predicate<TokenKind> first) {
+            return first.test(kind);
+        }
+
+        boolean match(Predicate<TokenKind> first, Predicate<TokenKind> second) {
+            return match(first) && peekToken(pos + 1, second);
+        }
+
+        boolean match(Predicate<TokenKind> first, Predicate<TokenKind> second, Predicate<TokenKind> third) {
+            return match(first) && peekToken(pos + 1, second, third);
+        }
+
+        boolean match(Predicate<TokenKind> first, Predicate<TokenKind> second,
+                      Predicate<TokenKind> third, Predicate<TokenKind> fourth) {
+            return match(first) && peekToken(pos + 1, second, third, fourth);
+        }
+
+        boolean match(Name name) {
+            return kind == IDENTIFIER && S.token(pos + 1).name() == name;
+        }
+
+        /** Advance and collect state; only EOF ends iteration. */
+        boolean next() {
+            seenAnnotation = kind == MONKEYS_AT;
+            pos = seenAnnotation ? skipAnnotation(pos + 1) : pos + 1;
+            kind = S.token(pos + 1).kind;
+            seenType = true;
+            switch (kind) {
+                case LBRACKET -> bracketDepth++;
+                case RBRACKET -> bracketDepth--;
+                case LT -> genericDepth++;
+                case GT -> genericDepth--;
+                case GTGT -> genericDepth -= 2;
+                case GTGTGT -> genericDepth -= 3;
+                case LPAREN -> parensDepth++;
+                case RPAREN -> parensDepth--;
+                case BYTE, SHORT, INT, LONG, FLOAT, DOUBLE, BOOLEAN, CHAR, VOID,
+                     IDENTIFIER, UNDERSCORE, COMMA, EXTENDS, SUPER, DOT, AMP, ASSERT, ENUM,
+                     FINAL, ELLIPSIS, MONKEYS_AT, QUES -> { }
+                default -> seenType = false;
+            }
+            return kind != EOF;
+        }
+
+        private int skipAnnotation(int lookahead) {
+            lookahead += 1; //skip '@'
+            while (peekToken(lookahead, DOT)) {
+                lookahead += 2;
+            }
+            if (peekToken(lookahead, LPAREN)) {
+                lookahead++;
+                //skip annotation values
+                int nesting = 0;
+                for (; ; lookahead++) {
+                    TokenKind tk2 = S.token(lookahead).kind;
+                    switch (tk2) {
+                        case EOF:
+                            return lookahead;
+                        case LPAREN:
+                            nesting++;
+                            break;
+                        case RPAREN:
+                            nesting--;
+                            if (nesting == 0) {
+                                return lookahead;
+                            }
+                        break;
+                    }
+                }
+            }
+            return lookahead;
+        }
     }
 
     /** Accepts all identifier-like tokens */
-    protected Predicate<TokenKind> LAX_IDENTIFIER = t -> t == IDENTIFIER || t == UNDERSCORE || t == ASSERT || t == ENUM;
+    protected Predicate<TokenKind> LAX_IDENTIFIER = IDENTIFIER.or(UNDERSCORE).or(ASSERT).or(ENUM);
+
+    private final Predicate<TokenKind> TYPE_PREFIX_FOLLOW = DOT.or(LBRACKET).or(COLCOL);
+    private final Predicate<TokenKind> TYPE_END_NO_GENERIC = PRIMITIVE_TYPE.or(IDENTIFIER).or(RBRACKET);
+    private final Predicate<TokenKind> TYPE_END = TYPE_END_NO_GENERIC.or(GENERIC_TYPE_END);
+    private final Predicate<TokenKind> PARAM_NAME = IDENTIFIER.or(UNDERSCORE);
+    private final Predicate<TokenKind> CAST_END = AMP.or(RPAREN);
+    private final Predicate<TokenKind> CAST_SUFFIX = PredicateToken.of(BANG, TILDE, LPAREN, THIS, SUPER, NEW,
+            TokenKind.SWITCH, INTLITERAL, LONGLITERAL, FLOATLITERAL, DOUBLELITERAL,
+            CHARLITERAL, STRINGLITERAL, STRINGFRAGMENT, TRUE, FALSE, NULL)
+            .or(LAX_IDENTIFIER).or(PRIMITIVE_TYPE);
 
     enum ParensResult {
         CAST,
@@ -3412,96 +3356,43 @@ public class JavacParser implements Parser {
 
         return guard;
     }
-    @SuppressWarnings("fallthrough")
     PatternResult analyzePattern(int lookahead) {
-        int typeDepth = 0;
-        int parenDepth = 0;
-        PatternResult pendingResult = PatternResult.EXPRESSION;
-        while (true) {
-            TokenKind token = S.token(lookahead).kind;
-            switch (token) {
-                case BYTE: case SHORT: case INT: case LONG: case FLOAT:
-                case DOUBLE: case BOOLEAN: case CHAR: case VOID:
-                case ASSERT, ENUM, IDENTIFIER:
-                    if (typeDepth == 0 && peekToken(lookahead, LAX_IDENTIFIER)) {
-                        if (parenDepth == 0) {
-                            return PatternResult.PATTERN;
-                        } else {
-                            pendingResult = PatternResult.PATTERN;
-                        }
-                    } else if (typeDepth == 0 && parenDepth == 0 && (peekToken(lookahead, tk -> tk == ARROW || tk == COMMA))) {
-                        return PatternResult.EXPRESSION;
-                    }
-                    break;
-                case UNDERSCORE:
-                    // TODO: REFACTOR to remove the code duplication
-                    if (typeDepth == 0 && peekToken(lookahead, tk -> tk == RPAREN || tk == COMMA)) {
-                        return PatternResult.PATTERN;
-                    } else if (typeDepth == 0 && peekToken(lookahead, LAX_IDENTIFIER)) {
-                        if (parenDepth == 0) {
-                            return PatternResult.PATTERN;
-                        } else {
-                            pendingResult = PatternResult.PATTERN;
-                        }
-                    }
-                    break;
-                case DOT, QUES, EXTENDS, SUPER, COMMA: break;
-                case LT: typeDepth++; break;
-                case GTGTGT: typeDepth--;
-                case GTGT: typeDepth--;
-                case GT:
-                    typeDepth--;
-                    if (typeDepth == 0 && !peekToken(lookahead, DOT)) {
-                         if (peekToken(lookahead, LAX_IDENTIFIER) ||
-                            peekToken(lookahead, tk -> tk == LPAREN)) {
-                             return PatternResult.PATTERN;
-                         }
-                         else if (peekToken(lookahead, LBRACKET) ||
-                                  peekToken(lookahead, MONKEYS_AT)) {
-                             break;
-                         }
-                         else {
-                             return PatternResult.EXPRESSION;
-                         }
-                    } else if (typeDepth < 0) return PatternResult.EXPRESSION;
-                    break;
-                case MONKEYS_AT:
-                    lookahead = skipAnnotation(lookahead);
-                    break;
-                case LBRACKET:
-                    if (peekToken(lookahead, RBRACKET, LAX_IDENTIFIER)) {
-                        return PatternResult.PATTERN;
-                    } else if (peekToken(lookahead, RBRACKET)) {
-                        lookahead++;
-                        break;
-                    } else {
-                        // This is a potential guard, if we are already in a pattern
-                        return pendingResult;
-                    }
-                case LPAREN:
-                    if (S.token(lookahead + 1).kind == RPAREN) {
-                        return parenDepth != 0 && S.token(lookahead + 2).kind == ARROW
-                                ? PatternResult.EXPRESSION
-                                : PatternResult.PATTERN;
-                    }
-                    parenDepth++; break;
-                case RPAREN:
-                    parenDepth--;
-                    if (parenDepth == 0 &&
-                        typeDepth == 0 &&
-                        peekToken(lookahead, TokenKind.IDENTIFIER) &&
-                        S.token(lookahead + 1).name() == names.when) {
-                        return PatternResult.PATTERN;
-                    }
-                    break;
-                case ARROW: return parenDepth > 0 ? PatternResult.EXPRESSION
-                                                   : pendingResult;
-                case FINAL:
-                    if (parenDepth > 0) return PatternResult.PATTERN;
-                default: return pendingResult;
+        Lookahead look = new Lookahead(lookahead);
+        boolean patternEvidence = false;
+        while (look.next()) {
+            if (look.genericDepth < 0) {
+                return PatternResult.EXPRESSION;
             }
-            lookahead++;
+
+            if (look.genericDepth == 0) {
+                if (look.match(TYPE_END, LPAREN, UNDERSCORE, RPAREN)) {
+                    return PatternResult.PATTERN;
+                }
+                if (look.match(TYPE_END, PARAM_NAME) ||
+                        (look.match(UNDERSCORE) && look.parensDepth > 0) ||
+                        look.match(TYPE_END, LPAREN, RPAREN)) {
+                    patternEvidence = true;
+                }
+            }
+
+            if (look.parensDepth == 0) {
+                if (look.match(ARROW) ||
+                        (look.match(RPAREN) && look.genericDepth == 0) ||
+                        look.match(COLON) ||
+                        (look.match(COMMA) && look.genericDepth == 0) ||
+                        (look.match(names.when) && look.genericDepth == 0 && patternEvidence)) {
+                    return patternEvidence ? PatternResult.PATTERN : PatternResult.EXPRESSION;
+                }
+            } else if (look.match(ARROW)) {
+                // arrow inside parens, treat as lambda
+                return PatternResult.EXPRESSION;
+            }
+            if (!look.seenType ||
+                    (look.match(LBRACKET) && !look.match(LBRACKET, RBRACKET))) {
+                return patternEvidence ? PatternResult.PATTERN : PatternResult.EXPRESSION;
+            }
         }
+        return patternEvidence ? PatternResult.PATTERN : PatternResult.EXPRESSION;
     }
 
     private enum PatternResult {

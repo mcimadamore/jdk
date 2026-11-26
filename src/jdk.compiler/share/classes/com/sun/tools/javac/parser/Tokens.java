@@ -25,6 +25,7 @@
 
 package com.sun.tools.javac.parser;
 
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.function.Predicate;
@@ -88,11 +89,53 @@ public class Tokens {
         return (t != null) ? t : TokenKind.IDENTIFIER;
     }
 
+    @FunctionalInterface
+    public interface PredicateToken extends Predicate<TokenKind> {
+        EnumSet<TokenKind> kinds();
+
+        static PredicateToken of(TokenKind... alternatives) {
+            EnumSet<TokenKind> kinds = EnumSet.noneOf(TokenKind.class);
+            for (TokenKind kind : alternatives) {
+                kinds.add(kind);
+            }
+            return of(kinds);
+        }
+
+        @Override
+        default boolean test(TokenKind kind) {
+            return kinds().contains(kind);
+        }
+
+        @Override
+        default Predicate<TokenKind> or(Predicate<? super TokenKind> other) {
+            if (other instanceof PredicateToken tokens) {
+                EnumSet<TokenKind> combined = kinds().clone();
+                combined.addAll(tokens.kinds());
+                return of(combined);
+            }
+            return Predicate.super.or(other);
+        }
+
+        @Override
+        default Predicate<TokenKind> and(Predicate<? super TokenKind> other) {
+            if (other instanceof PredicateToken tokens) {
+                EnumSet<TokenKind> combined = kinds().clone();
+                combined.retainAll(tokens.kinds());
+                return of(combined);
+            }
+            return Predicate.super.and(other);
+        }
+
+        private static PredicateToken of(EnumSet<TokenKind> kinds) {
+            return () -> kinds;
+        }
+    }
+
     /**
      * This enum defines all tokens used by the javac scanner. A token is
      * optionally associated with a name.
      */
-    public enum TokenKind implements Formattable, Predicate<TokenKind> {
+    public enum TokenKind implements Formattable, PredicateToken {
         EOF(),
         ERROR(),
         IDENTIFIER(Tag.NAMED),
@@ -268,6 +311,11 @@ public class Tokens {
         @Override
         public boolean test(TokenKind that) {
             return this == that;
+        }
+
+        @Override
+        public EnumSet<TokenKind> kinds() {
+            return EnumSet.of(this);
         }
     }
 
