@@ -1928,11 +1928,11 @@ public class JavacParser implements Parser {
         return false;
     }
 
-    private final PredicateToken NOT_RBRACKET = RBRACKET.negate();
-    private final PredicateToken GENERIC_TYPE_END = PredicateToken.of(GT, GTGT, GTGTGT);
-    private final PredicateToken PRIMITIVE_TYPE = PredicateToken.of(BYTE, SHORT, INT, LONG, FLOAT,
+    private static final PredicateToken NOT_RBRACKET = RBRACKET.negate();
+    private static final PredicateToken GENERIC_TYPE_END = PredicateToken.of(GT, GTGT, GTGTGT);
+    private static final PredicateToken PRIMITIVE_TYPE = PredicateToken.of(BYTE, SHORT, INT, LONG, FLOAT,
             DOUBLE, BOOLEAN, CHAR, VOID);
-    private final PredicateToken DEFINITE_TYPE_END = PredicateToken.of(PRIMITIVE_TYPE, RBRACKET, GENERIC_TYPE_END);
+    private static final PredicateToken DEFINITE_TYPE_END = PredicateToken.of(PRIMITIVE_TYPE, RBRACKET, GENERIC_TYPE_END);
 
     /** Continuation starting at the given scanner-token index. */
     private boolean lambdaParamCont(int contPos, boolean explicit) {
@@ -2095,15 +2095,15 @@ public class JavacParser implements Parser {
     /** Accepts all identifier-like tokens */
     protected PredicateToken LAX_IDENTIFIER = PredicateToken.of(IDENTIFIER, UNDERSCORE, ASSERT, ENUM);
 
-    private final PredicateToken TYPE_PREFIX_FOLLOW = PredicateToken.of(DOT, LBRACKET, COLCOL);
-    private final PredicateToken TYPE_END_NO_GENERIC = PredicateToken.of(PRIMITIVE_TYPE, IDENTIFIER, RBRACKET);
-    private final PredicateToken TYPE_END = PredicateToken.of(TYPE_END_NO_GENERIC, GENERIC_TYPE_END);
-    private final PredicateToken PARAM_NAME = PredicateToken.of(IDENTIFIER, UNDERSCORE);
-    private final PredicateToken CAST_END = PredicateToken.of(AMP, RPAREN);
-    private final PredicateToken CAST_SUFFIX = PredicateToken.of(BANG, TILDE, LPAREN, THIS, SUPER, NEW,
+    private static final PredicateToken TYPE_PREFIX_FOLLOW = PredicateToken.of(DOT, LBRACKET, COLCOL);
+    private static final PredicateToken TYPE_END_NO_GENERIC = PredicateToken.of(PRIMITIVE_TYPE, IDENTIFIER, RBRACKET);
+    private static final PredicateToken TYPE_END = PredicateToken.of(TYPE_END_NO_GENERIC, GENERIC_TYPE_END);
+    private static final PredicateToken PARAM_NAME = PredicateToken.of(IDENTIFIER, UNDERSCORE);
+    private static final PredicateToken CAST_END = PredicateToken.of(AMP, RPAREN);
+    private static final PredicateToken CAST_SUFFIX = PredicateToken.of(BANG, TILDE, LPAREN, THIS, SUPER, NEW,
             TokenKind.SWITCH, INTLITERAL, LONGLITERAL, FLOATLITERAL, DOUBLELITERAL,
             CHARLITERAL, STRINGLITERAL, STRINGFRAGMENT, TRUE, FALSE, NULL,
-            LAX_IDENTIFIER, PRIMITIVE_TYPE);
+            IDENTIFIER, UNDERSCORE, ASSERT, ENUM, PRIMITIVE_TYPE);
 
     enum ParensResult {
         CAST,
