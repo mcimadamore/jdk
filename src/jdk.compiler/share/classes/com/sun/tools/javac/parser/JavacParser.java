@@ -318,46 +318,43 @@ public class JavacParser implements Parser {
         token = S.token();
     }
 
-    protected boolean peekToken(Predicate<TokenKind> tk) {
-        return peekToken(0, tk);
+    /** Create a predicate that matches a token with given name */
+    protected static Predicate<Token> named(Name name) {
+        return token -> token instanceof NamedToken named &&
+                named.name() == name;
     }
 
-    protected boolean peekToken(int lookahead, Predicate<TokenKind> tk) {
-        return tk.test(S.token(lookahead + 1).kind);
+    /** Match the token at given index with the given token predicate */
+    protected boolean match(int pos, Predicate<Token> tk) {
+        return tk.test(S.token(pos));
     }
 
-    protected boolean peekToken(Predicate<TokenKind> tk1, Predicate<TokenKind> tk2) {
-        return peekToken(0, tk1, tk2);
+    /** Match the tokens starting at given index with the given token predicates */
+    protected boolean match(int pos, Predicate<Token> first, Predicate<Token> second) {
+        return match(pos, first) &&
+                match(pos + 1, second);
     }
 
-    protected boolean peekToken(int lookahead, Predicate<TokenKind> tk1, Predicate<TokenKind> tk2) {
-        return tk1.test(S.token(lookahead + 1).kind) &&
-                tk2.test(S.token(lookahead + 2).kind);
+    /** Match the tokens starting at given index with the given token predicates */
+    protected boolean match(int pos, Predicate<Token> first, Predicate<Token> second,
+                            Predicate<Token> third) {
+        return match(pos, first) &&
+                match(pos + 1, second) &&
+                match(pos + 2, third);
     }
 
-    protected boolean peekToken(Predicate<TokenKind> tk1, Predicate<TokenKind> tk2, Predicate<TokenKind> tk3) {
-        return peekToken(0, tk1, tk2, tk3);
+    /** Match the tokens starting at given index with the given token predicates */
+    protected boolean match(int pos, Predicate<Token> first, Predicate<Token> second,
+                            Predicate<Token> third, Predicate<Token> fourth) {
+        return match(pos, first) &&
+                match(pos + 1, second) &&
+                match(pos + 2, third) &&
+                match(pos + 3, fourth);
     }
 
-    protected boolean peekToken(int lookahead, Predicate<TokenKind> tk1, Predicate<TokenKind> tk2, Predicate<TokenKind> tk3) {
-        return tk1.test(S.token(lookahead + 1).kind) &&
-                tk2.test(S.token(lookahead + 2).kind) &&
-                tk3.test(S.token(lookahead + 3).kind);
-    }
-
-    @SuppressWarnings("unchecked")
-    protected boolean peekToken(Predicate<TokenKind>... kinds) {
-        return peekToken(0, kinds);
-    }
-
-    @SuppressWarnings("unchecked")
-    protected boolean peekToken(int lookahead, Predicate<TokenKind>... kinds) {
-        for (Predicate<TokenKind> kind : kinds) {
-            if (!kind.test(S.token(++lookahead).kind)) {
-                return false;
-            }
-        }
-        return true;
+    /** Match the next token with the given predicate */
+    protected boolean peek(Predicate<Token> tk) {
+        return match(1, tk);
     }
 
     /* ---------- error recovery -------------- */
@@ -782,7 +779,7 @@ public class JavacParser implements Parser {
                 log.warning(DiagnosticFlag.SYNTAX, token.pos, Warnings.UnderscoreAsIdentifier);
             } else if (asVariable) {
                 checkSourceLevel(Feature.UNNAMED_VARIABLES);
-                if (peekToken(LBRACKET)) {
+                if (peek(LBRACKET)) {
                     log.error(DiagnosticFlag.SYNTAX, token.pos, Errors.UseOfUnderscoreNotAllowedWithBrackets);
                 }
             } else {
@@ -1000,7 +997,7 @@ public class JavacParser implements Parser {
                 //deconstruction pattern:
                 checkSourceLevel(Feature.RECORD_PATTERNS);
                 ListBuffer<JCPattern> nested = new ListBuffer<>();
-                if (!peekToken(RPAREN)) {
+                if (!peek(RPAREN)) {
                     do {
                         nextToken();
                         JCPattern nestedPattern = parsePattern(token.pos, null, null, true, false);
@@ -1563,7 +1560,7 @@ public class JavacParser implements Parser {
             break;
         case UNDERSCORE: case IDENTIFIER: case ASSERT: case ENUM:
             if (typeArgs != null) return illegal();
-            if (isMode(EXPR) && !isMode(NOLAMBDA) && peekToken(ARROW)) {
+            if (isMode(EXPR) && !isMode(NOLAMBDA) && peek(ARROW)) {
                 t = lambdaExpressionOrStatement(false, false, pos);
             } else {
                 t = toP(F.at(token.pos).Ident(ident()));
@@ -1919,10 +1916,9 @@ public class JavacParser implements Parser {
      */
     boolean isParameterizedTypePrefix() {
         Lookahead look = new Lookahead();
-        look.genericDepth = 1; // The parser is on the initial '<'.
         while (look.next()) {
             if (look.genericDepth < 0 || look.bracketDepth < 0 || !look.seenType ||
-                    (look.match(LBRACKET) && !look.match(LBRACKET, RBRACKET))) {
+                    look.match(LBRACKET, NOT_RBRACKET)) {
                 return false;
             }
             if (look.genericDepth == 0) {
@@ -1932,46 +1928,51 @@ public class JavacParser implements Parser {
         return false;
     }
 
-    private final Predicate<TokenKind> GENERIC_TYPE_END = GT.or(GTGT).or(GTGTGT);
-    private final Predicate<TokenKind> PRIMITIVE_TYPE = BYTE.or(SHORT).or(INT).or(LONG).or(FLOAT)
+    private final Predicate<Token> NOT_RBRACKET = RBRACKET.negate();
+    private final Predicate<Token> GENERIC_TYPE_END = GT.or(GTGT).or(GTGTGT);
+    private final Predicate<Token> PRIMITIVE_TYPE = BYTE.or(SHORT).or(INT).or(LONG).or(FLOAT)
             .or(DOUBLE).or(BOOLEAN).or(CHAR).or(VOID);
-    private final Predicate<TokenKind> DEFINITE_TYPE_END = PRIMITIVE_TYPE.or(RBRACKET).or(GENERIC_TYPE_END);
+    private final Predicate<Token> DEFINITE_TYPE_END = PRIMITIVE_TYPE.or(RBRACKET).or(GENERIC_TYPE_END);
 
-    /** Continuation following type_end param_name at the current lookahead. */
-    private boolean lambdaParamCont(Lookahead look) {
-        int lookahead = look.pos + 2;
-        return peekToken(lookahead, LBRACKET, RBRACKET) ||
-                peekToken(lookahead, MONKEYS_AT) ||
-                peekToken(lookahead, COMMA) ||
-                peekToken(lookahead, RPAREN, ARROW);
+    /** Continuation starting at the given scanner-token index. */
+    private boolean lambdaParamCont(int contPos, boolean explicit) {
+        return match(contPos, COMMA) ||
+                match(contPos, RPAREN, ARROW) ||
+                (explicit && match(contPos, LBRACKET, RBRACKET)) ||
+                (explicit && match(contPos, MONKEYS_AT));
     }
 
     /** Classify a parenthesized prefix without consuming parser tokens. */
     ParensResult analyzeParens() {
-        Lookahead look = new Lookahead();
+        Lookahead look = new Lookahead(1); // Exclude the opening '('
         boolean allowLambda = !isMode(NOLAMBDA);
         boolean seenImplicitParam = false;
         while (look.next()) {
             if (look.genericDepth < 0 || look.bracketDepth < 0 || !look.seenType ||
-                    (look.match(LBRACKET) && !look.match(LBRACKET, RBRACKET))) {
+                    look.match(LBRACKET, NOT_RBRACKET)) {
                 return ParensResult.PARENS;
             }
             if (look.genericDepth == 0) {
                 if (allowLambda) {
-                    if ((look.pos == 0 && look.match(RPAREN)) ||
-                            look.match(FINAL) || look.match(ELLIPSIS) ||
-                            look.match(TYPE_END_NO_GENERIC, PARAM_NAME) ||
-                            (look.match(TYPE_END, PARAM_NAME) && lambdaParamCont(look))) {
+                    if ((look.pos == 1 && look.match(RPAREN)) || // ()
+                            look.match(FINAL) || look.match(ELLIPSIS) || // ...final, ...'...'
+                            look.match(TYPE_END_NO_GENERIC, PARAM_NAME) || // ...foo bar, ...foo[] _
+                            (look.match(GENERIC_TYPE_END, PARAM_NAME) && // ...> foo[], ...> foo)->
+                                    lambdaParamCont(look.pos + 2, true))) {
                         return ParensResult.EXPLICIT_LAMBDA;
                     }
-                    if (look.match(PARAM_NAME, COMMA) || look.match(PARAM_NAME, RPAREN, ARROW)) {
+                    if (look.match(PARAM_NAME) && // ...foo, ...foo)->
+                            lambdaParamCont(look.pos + 1, false)) {
+                        // don't return immediately, but remember we've seen an implicit parameter
+                        // We always prefer explicit over implicit lambdas in case there's
+                        // a mix of different parameter kinds.
                         seenImplicitParam = true;
                         continue;
                     }
                 }
-                if ((look.seenAnnotation && look.match(RPAREN)) ||
-                        look.match(DEFINITE_TYPE_END, CAST_END) ||
-                        look.match(TYPE_END, RPAREN, CAST_SUFFIX)) {
+                if ((look.seenAnnotation && look.match(RPAREN)) || // recovery: ...@Foo)
+                        look.match(DEFINITE_TYPE_END, CAST_END) || // ...int[])
+                        look.match(IDENTIFIER, RPAREN, CAST_SUFFIX)) { // ...foo)new
                     return ParensResult.CAST;
                 }
             }
@@ -1988,11 +1989,18 @@ public class JavacParser implements Parser {
                 ParensResult.PARENS;
     }
 
-    /** State for looking past the parser's current token, without consuming tokens. */
+    /**
+     * A lookahead helps with complex disambiguation methods such as {@link #analyzeParens()} and {@link #analyzePattern(int)}.
+     * A lookahead can be used to skip past the current token, usually in a loop. The {@link #next()} method advances
+     * the lookup to the next speculative token. As the lookahead consumes token, it keeps track of some state,
+     * such as depth of nested parenthesis, generic types and brackets. To facilitate speculative disambiguation,
+     * a lookahead skips over annotations (but a flag can be inspected to see whether the current token skipped
+     * past any annotations).
+     */
     private final class Lookahead {
-        // Like peekToken: the token being inspected is at S.token(pos + 1).
+        // Scanner-token index of the token being inspected.
         int pos;
-        TokenKind kind;
+        Token token;
         int genericDepth;
         int parensDepth;
         int bracketDepth;
@@ -2000,42 +2008,45 @@ public class JavacParser implements Parser {
         boolean seenType;
 
         Lookahead() {
-            this(1);
+            this(0);
         }
 
         Lookahead(int start) {
-            pos = start - 2;
+            pos = start;
         }
 
-        /** Match a sequence from the cached current token without advancing. */
-        boolean match(Predicate<TokenKind> first) {
-            return first.test(kind);
+        boolean match(Predicate<Token> first) {
+            return first.test(token);
         }
 
-        boolean match(Predicate<TokenKind> first, Predicate<TokenKind> second) {
-            return match(first) && peekToken(pos + 1, second);
+        boolean match(Predicate<Token> first, Predicate<Token> second) {
+            return match(first) && JavacParser.this.match(pos + 1, second);
         }
 
-        boolean match(Predicate<TokenKind> first, Predicate<TokenKind> second, Predicate<TokenKind> third) {
-            return match(first) && peekToken(pos + 1, second, third);
+        boolean match(Predicate<Token> first, Predicate<Token> second, Predicate<Token> third) {
+            return match(first) && JavacParser.this.match(pos + 1, second, third);
         }
 
-        boolean match(Predicate<TokenKind> first, Predicate<TokenKind> second,
-                      Predicate<TokenKind> third, Predicate<TokenKind> fourth) {
-            return match(first) && peekToken(pos + 1, second, third, fourth);
+        boolean match(Predicate<Token> first, Predicate<Token> second,
+                      Predicate<Token> third, Predicate<Token> fourth) {
+            return match(first) && JavacParser.this.match(pos + 1, second, third, fourth);
         }
 
-        boolean match(Name name) {
-            return kind == IDENTIFIER && S.token(pos + 1).name() == name;
-        }
-
-        /** Advance and collect state; only EOF ends iteration. */
+        /** Processes next token. */
         boolean next() {
-            seenAnnotation = kind == MONKEYS_AT;
-            pos = seenAnnotation ? skipAnnotation(pos + 1) : pos + 1;
-            kind = S.token(pos + 1).kind;
+            if (token != null) {
+                // not first
+                seenAnnotation = token.kind == MONKEYS_AT;
+                pos = seenAnnotation ? skipAnnotation(pos) + 1 : pos + 1;
+            }
+            inspectToken();
+            return token.kind != EOF;
+        }
+
+        private void inspectToken() {
+            token = S.token(pos);
             seenType = true;
-            switch (kind) {
+            switch (token.kind) {
                 case LBRACKET -> bracketDepth++;
                 case RBRACKET -> bracketDepth--;
                 case LT -> genericDepth++;
@@ -2049,15 +2060,14 @@ public class JavacParser implements Parser {
                      FINAL, ELLIPSIS, MONKEYS_AT, QUES -> { }
                 default -> seenType = false;
             }
-            return kind != EOF;
         }
 
         private int skipAnnotation(int lookahead) {
             lookahead += 1; //skip '@'
-            while (peekToken(lookahead, DOT)) {
+            while (S.token(lookahead + 1).kind == DOT) {
                 lookahead += 2;
             }
-            if (peekToken(lookahead, LPAREN)) {
+            if (S.token(lookahead + 1).kind == LPAREN) {
                 lookahead++;
                 //skip annotation values
                 int nesting = 0;
@@ -2083,14 +2093,14 @@ public class JavacParser implements Parser {
     }
 
     /** Accepts all identifier-like tokens */
-    protected Predicate<TokenKind> LAX_IDENTIFIER = IDENTIFIER.or(UNDERSCORE).or(ASSERT).or(ENUM);
+    protected Predicate<Token> LAX_IDENTIFIER = IDENTIFIER.or(UNDERSCORE).or(ASSERT).or(ENUM);
 
-    private final Predicate<TokenKind> TYPE_PREFIX_FOLLOW = DOT.or(LBRACKET).or(COLCOL);
-    private final Predicate<TokenKind> TYPE_END_NO_GENERIC = PRIMITIVE_TYPE.or(IDENTIFIER).or(RBRACKET);
-    private final Predicate<TokenKind> TYPE_END = TYPE_END_NO_GENERIC.or(GENERIC_TYPE_END);
-    private final Predicate<TokenKind> PARAM_NAME = IDENTIFIER.or(UNDERSCORE);
-    private final Predicate<TokenKind> CAST_END = AMP.or(RPAREN);
-    private final Predicate<TokenKind> CAST_SUFFIX = PredicateToken.of(BANG, TILDE, LPAREN, THIS, SUPER, NEW,
+    private final Predicate<Token> TYPE_PREFIX_FOLLOW = DOT.or(LBRACKET).or(COLCOL);
+    private final Predicate<Token> TYPE_END_NO_GENERIC = PRIMITIVE_TYPE.or(IDENTIFIER).or(RBRACKET);
+    private final Predicate<Token> TYPE_END = TYPE_END_NO_GENERIC.or(GENERIC_TYPE_END);
+    private final Predicate<Token> PARAM_NAME = IDENTIFIER.or(UNDERSCORE);
+    private final Predicate<Token> CAST_END = AMP.or(RPAREN);
+    private final Predicate<Token> CAST_SUFFIX = PredicateToken.of(BANG, TILDE, LPAREN, THIS, SUPER, NEW,
             TokenKind.SWITCH, INTLITERAL, LONGLITERAL, FLOATLITERAL, DOUBLELITERAL,
             CHARLITERAL, STRINGLITERAL, STRINGFRAGMENT, TRUE, FALSE, NULL)
             .or(LAX_IDENTIFIER).or(PRIMITIVE_TYPE);
@@ -2385,7 +2395,7 @@ public class JavacParser implements Parser {
             nextToken();
             JCExpression bound = parseType();
             result = F.at(pos).Wildcard(t, bound);
-        } else if (LAX_IDENTIFIER.test(token.kind)) {
+        } else if (LAX_IDENTIFIER.test(token)) {
             //error recovery
             TypeBoundKind t = F.at(Position.NOPOS).TypeBoundKind(BoundKind.UNBOUND);
             JCExpression wc = toP(F.at(pos).Wildcard(t, null));
@@ -2410,7 +2420,7 @@ public class JavacParser implements Parser {
     }
 
     JCTypeApply typeApplyOrDiamond(JCExpression t) {
-        if (peekToken(GT)) {
+        if (peek(GT)) {
             int pos = token.pos;
             accept(LT);
             accept(GT);
@@ -2479,7 +2489,7 @@ public class JavacParser implements Parser {
             if (token.pos == errorEndPos) {
                 // error recovery
                 Name name;
-                if (LAX_IDENTIFIER.test(token.kind)) {
+                if (LAX_IDENTIFIER.test(token)) {
                     name = token.name();
                     nextToken();
                 } else {
@@ -2975,7 +2985,7 @@ public class JavacParser implements Parser {
                 nextToken();
                 JCStatement stat = parseStatementAsBlock();
                 return List.of(F.at(pos).Labelled(prevToken.name(), stat));
-            } else if (wasTypeMode() && LAX_IDENTIFIER.test(token.kind)) {
+            } else if (wasTypeMode() && LAX_IDENTIFIER.test(token)) {
                 pos = token.pos;
                 JCModifiers mods = F.at(Position.NOPOS).Modifiers(0);
                 F.at(pos);
@@ -3133,14 +3143,14 @@ public class JavacParser implements Parser {
         }
         case BREAK: {
             nextToken();
-            Name label = LAX_IDENTIFIER.test(token.kind) ? ident() : null;
+            Name label = LAX_IDENTIFIER.test(token) ? ident() : null;
             accept(SEMI);
             JCBreak t = toP(F.at(pos).Break(label));
             return t;
         }
         case CONTINUE: {
             nextToken();
-            Name label = LAX_IDENTIFIER.test(token.kind) ? ident() : null;
+            Name label = LAX_IDENTIFIER.test(token) ? ident() : null;
             accept(SEMI);
             JCContinue t =  toP(F.at(pos).Continue(label));
             return t;
@@ -3356,43 +3366,57 @@ public class JavacParser implements Parser {
 
         return guard;
     }
+
     PatternResult analyzePattern(int lookahead) {
         Lookahead look = new Lookahead(lookahead);
-        boolean patternEvidence = false;
+        boolean seenPattern = false;
         while (look.next()) {
             if (look.genericDepth < 0) {
+                // We are seeing unbalanced >, assume it's an expression
                 return PatternResult.EXPRESSION;
             }
 
             if (look.genericDepth == 0) {
-                if (look.match(TYPE_END, LPAREN, UNDERSCORE, RPAREN)) {
+                if (look.match(TYPE_END, LPAREN, UNDERSCORE, RPAREN)) { // Foo(_), Foo[](_)
+                    // unambiguously a pattern
                     return PatternResult.PATTERN;
                 }
-                if (look.match(TYPE_END, PARAM_NAME) ||
-                        (look.match(UNDERSCORE) && look.parensDepth > 0) ||
-                        look.match(TYPE_END, LPAREN, RPAREN)) {
-                    patternEvidence = true;
+                if (look.match(TYPE_END, PARAM_NAME) || // Foo bar, [] bar
+                        (look.match(UNDERSCORE) && look.parensDepth > 0) || // ( ... _
+                        look.match(TYPE_END, LPAREN, RPAREN)) { // Foo(), []()
+                    // looks like a type test, but let's keep scanning
+                    seenPattern = true;
                 }
             }
 
             if (look.parensDepth == 0) {
-                if (look.match(ARROW) ||
-                        (look.match(RPAREN) && look.genericDepth == 0) ||
-                        look.match(COLON) ||
-                        (look.match(COMMA) && look.genericDepth == 0) ||
-                        (look.match(names.when) && look.genericDepth == 0 && patternEvidence)) {
-                    return patternEvidence ? PatternResult.PATTERN : PatternResult.EXPRESSION;
+                boolean labelEnd = false;
+                if (look.match(ARROW) || // ... ->
+                        look.match(COLON)) { // ... :
+                    // always signal end of label
+                    labelEnd = true;
+                } else if (look.genericDepth == 0) {
+                    if (look.match(RPAREN) || // ( ... )
+                            look.match(COMMA) || // ... ,
+                            (look.match(named(names.when)) && seenPattern)) { // ... when
+                        labelEnd = true;
+                    }
                 }
-            } else if (look.match(ARROW)) {
-                // arrow inside parens, treat as lambda
+                if (labelEnd) {
+                    break;
+                }
+            } else if (look.match(ARROW)) { // ( ... ->
+                // treat as lambda expression
                 return PatternResult.EXPRESSION;
             }
             if (!look.seenType ||
-                    (look.match(LBRACKET) && !look.match(LBRACKET, RBRACKET))) {
-                return patternEvidence ? PatternResult.PATTERN : PatternResult.EXPRESSION;
+                    look.match(LBRACKET, NOT_RBRACKET)) {
+                // we are seeing an expression, stop
+                // for recovery, we could still classify as a pattern
+                break;
             }
         }
-        return patternEvidence ? PatternResult.PATTERN : PatternResult.EXPRESSION;
+        return seenPattern ? PatternResult.PATTERN : PatternResult.EXPRESSION;
     }
 
     private enum PatternResult {
@@ -3427,7 +3451,7 @@ public class JavacParser implements Parser {
             return variableDeclarators(optFinal(0), parseType(true), stats, true).toList();
         } else {
             JCExpression t = term(EXPR | TYPE);
-            if (wasTypeMode() && LAX_IDENTIFIER.test(token.kind)) {
+            if (wasTypeMode() && LAX_IDENTIFIER.test(token)) {
                 return variableDeclarators(modifiersOpt(), t, stats, true).toList();
             } else if (wasTypeMode() && token.kind == COLON) {
                 log.error(DiagnosticFlag.SYNTAX, pos, Errors.BadInitializer("for-loop"));
@@ -3609,7 +3633,7 @@ public class JavacParser implements Parser {
      *                          | Identifier "=" AnnotationValue
      */
     JCExpression annotationFieldValue() {
-        if (LAX_IDENTIFIER.test(token.kind)) {
+        if (LAX_IDENTIFIER.test(token)) {
             selectExprMode();
             JCExpression t1 = term1();
             if (t1.hasTag(IDENT) && token.kind == EQ) {
@@ -3828,7 +3852,7 @@ public class JavacParser implements Parser {
         Name name;
         if (allowThisIdent ||
             !lambdaParameter ||
-            LAX_IDENTIFIER.test(token.kind) ||
+            LAX_IDENTIFIER.test(token) ||
             (mods.flags & ~(Flags.PARAMETER | Flags.LAMBDA_PARAMETER)) != 0 ||
             mods.annotations.nonEmpty()) {
             JCExpression pn;
@@ -3916,7 +3940,7 @@ public class JavacParser implements Parser {
             return variableDeclaratorRest(token.pos, mods, t, identOrUnderscore(), true, null, true, false);
         }
         JCExpression t = term(EXPR | TYPE);
-        if (wasTypeMode() && LAX_IDENTIFIER.test(token.kind)) {
+        if (wasTypeMode() && LAX_IDENTIFIER.test(token)) {
             JCModifiers mods = F.Modifiers(0);
             return variableDeclaratorRest(token.pos, mods, t, identOrUnderscore(), true, null, true, false);
         } else {
@@ -4225,7 +4249,7 @@ public class JavacParser implements Parser {
             importStatic = true;
             nextToken();
         } else if (token.kind == IDENTIFIER && token.name() == names.module &&
-                   peekToken(TokenKind.IDENTIFIER)) {
+                   peek(TokenKind.IDENTIFIER)) {
             checkSourceLevel(Feature.MODULE_IMPORTS);
             nextToken();
             JCExpression moduleName = qualident(false);
@@ -4278,7 +4302,7 @@ public class JavacParser implements Parser {
         } else {
             int pos = token.pos;
             List<JCTree> errs;
-            if (LAX_IDENTIFIER.test(token.kind)) {
+            if (LAX_IDENTIFIER.test(token)) {
                 errs = List.of(mods, toP(F.at(pos).Ident(ident())));
                 setErrorEndPos(token.pos);
             } else {
@@ -4894,7 +4918,7 @@ public class JavacParser implements Parser {
     }
 
     protected boolean isRecordStart() {
-        if (token.kind == IDENTIFIER && token.name() == names.record && peekToken(TokenKind.IDENTIFIER)) {
+        if (token.kind == IDENTIFIER && token.name() == names.record && peek(TokenKind.IDENTIFIER)) {
             checkSourceLevel(Feature.RECORDS);
             return true;
         } else {
@@ -4903,23 +4927,23 @@ public class JavacParser implements Parser {
     }
 
     protected boolean isNonSealedClassStart(boolean local) {
-        if (isNonSealedIdentifier(token, 0)) {
+        if (isNonSealedIdentifier(0)) {
             Token next = S.token(3);
             return allowedAfterSealedOrNonSealed(next, local, true);
         }
         return false;
     }
 
-    protected boolean isNonSealedIdentifier(Token someToken, int lookAheadOffset) {
-        if (someToken.name() == names.non && peekToken(lookAheadOffset, TokenKind.SUB, TokenKind.IDENTIFIER)) {
-            Token tokenSub = S.token(lookAheadOffset + 1);
-            Token tokenSealed = S.token(lookAheadOffset + 2);
-            if (someToken.endPos == tokenSub.pos &&
-                    tokenSub.endPos == tokenSealed.pos &&
-                    tokenSealed.name() == names.sealed) {
-                checkSourceLevel(Feature.SEALED_CLASSES);
-                return true;
+    protected boolean isNonSealedIdentifier(int lookAheadOffset) {
+        if (match(lookAheadOffset, named(names.non), SUB, named(names.sealed))) {
+            // The three tokens must be adjacent.
+            for (int i = lookAheadOffset + 1; i < lookAheadOffset + 3; i++) {
+                if (S.token(i - 1).endPos != S.token(i).pos) {
+                    return false;
+                }
             }
+            checkSourceLevel(Feature.SEALED_CLASSES);
+            return true;
         }
         return false;
     }
@@ -4976,7 +5000,7 @@ public class JavacParser implements Parser {
                     yield afterNext.kind != INTERFACE || currentIsNonSealed;
                 }
                 case PUBLIC, PROTECTED, PRIVATE, ABSTRACT, STATIC, FINAL, STRICTFP, CLASS, INTERFACE, ENUM -> true;
-                case IDENTIFIER -> isNonSealedIdentifier(next, currentIsNonSealed ? 3 : 1) ||
+                case IDENTIFIER -> isNonSealedIdentifier(currentIsNonSealed ? 3 : 1) ||
                         next.name() == names.sealed ||
                         allowValueClasses && next.name() == names.value;
                 default -> false;

@@ -25,16 +25,14 @@
 
 package com.sun.tools.javac.parser;
 
-import java.util.EnumSet;
-import java.util.HashMap;
-import java.util.Locale;
+import java.util.*;
 import java.util.function.Predicate;
-import java.util.Map;
 
 import com.sun.tools.javac.api.Formattable;
 import com.sun.tools.javac.api.Messages;
 import com.sun.tools.javac.parser.Tokens.Token.Tag;
 import com.sun.tools.javac.util.*;
+import com.sun.tools.javac.util.List;
 
 /** A class that defines codes/utilities for Java source tokens
  *  returned from lexical analysis.
@@ -89,25 +87,28 @@ public class Tokens {
         return (t != null) ? t : TokenKind.IDENTIFIER;
     }
 
+    /**
+     * A predicate specialized on tokens. It is based on an enum set of the token kinds
+     * that the predicate can match. Provides specialized {@link #and(Predicate)},
+     * {@link #or(Predicate)} and {@link #negate()} operations.
+     */
     @FunctionalInterface
-    public interface PredicateToken extends Predicate<TokenKind> {
+    public interface PredicateToken extends Predicate<Token> {
         EnumSet<TokenKind> kinds();
 
         static PredicateToken of(TokenKind... alternatives) {
             EnumSet<TokenKind> kinds = EnumSet.noneOf(TokenKind.class);
-            for (TokenKind kind : alternatives) {
-                kinds.add(kind);
-            }
+            Collections.addAll(kinds, alternatives);
             return of(kinds);
         }
 
         @Override
-        default boolean test(TokenKind kind) {
-            return kinds().contains(kind);
+        default boolean test(Token token) {
+            return kinds().contains(token.kind);
         }
 
         @Override
-        default Predicate<TokenKind> or(Predicate<? super TokenKind> other) {
+        default Predicate<Token> or(Predicate<? super Token> other) {
             if (other instanceof PredicateToken tokens) {
                 EnumSet<TokenKind> combined = kinds().clone();
                 combined.addAll(tokens.kinds());
@@ -117,13 +118,18 @@ public class Tokens {
         }
 
         @Override
-        default Predicate<TokenKind> and(Predicate<? super TokenKind> other) {
+        default Predicate<Token> and(Predicate<? super Token> other) {
             if (other instanceof PredicateToken tokens) {
                 EnumSet<TokenKind> combined = kinds().clone();
                 combined.retainAll(tokens.kinds());
                 return of(combined);
             }
             return Predicate.super.and(other);
+        }
+
+        @Override
+        default Predicate<Token> negate() {
+            return of(EnumSet.complementOf(kinds()));
         }
 
         private static PredicateToken of(EnumSet<TokenKind> kinds) {
@@ -309,8 +315,8 @@ public class Tokens {
         }
 
         @Override
-        public boolean test(TokenKind that) {
-            return this == that;
+        public boolean test(Token token) {
+            return this == token.kind;
         }
 
         @Override
