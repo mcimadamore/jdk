@@ -1917,7 +1917,7 @@ public class JavacParser implements Parser {
     boolean isParameterizedTypePrefix() {
         Lookahead look = new Lookahead();
         while (look.next()) {
-            if (look.genericDepth < 0 || look.bracketDepth < 0 || !look.seenType ||
+            if (look.genericDepth < 0 || look.bracketDepth < 0 || !look.match(TYPE_PREFIX_TOKEN) ||
                     look.match(LBRACKET, NOT_RBRACKET)) {
                 return false;
             }
@@ -1933,6 +1933,11 @@ public class JavacParser implements Parser {
     private static final PredicateToken PRIMITIVE_TYPE = PredicateToken.of(BYTE, SHORT, INT, LONG, FLOAT,
             DOUBLE, BOOLEAN, CHAR, VOID);
     private static final PredicateToken DEFINITE_TYPE_END = PredicateToken.of(PRIMITIVE_TYPE, RBRACKET, GENERIC_TYPE_END);
+    private static final PredicateToken TYPE_PREFIX_TOKEN = PredicateToken.of(
+            PRIMITIVE_TYPE, IDENTIFIER, UNDERSCORE, COMMA, EXTENDS, SUPER, DOT, AMP,
+            ASSERT, ENUM, FINAL, ELLIPSIS, MONKEYS_AT, QUES, LT, GENERIC_TYPE_END,
+            LBRACKET, RBRACKET);
+    private static final PredicateToken FINAL_OR_ELLIPSIS = PredicateToken.of(FINAL, ELLIPSIS);
 
     /** Continuation starting at the given scanner-token index. */
     private boolean lambdaParamCont(int contPos, boolean explicit) {
@@ -1948,39 +1953,28 @@ public class JavacParser implements Parser {
         boolean allowLambda = !isMode(NOLAMBDA);
         boolean seenImplicitParam = false;
         while (look.next()) {
-            if (look.genericDepth < 0 || look.bracketDepth < 0 || !look.seenType ||
-                    look.match(LBRACKET, NOT_RBRACKET)) {
-                return ParensResult.PARENS;
-            }
             if (look.genericDepth == 0) {
-                if (allowLambda) {
-                    if ((look.pos == 1 && look.match(RPAREN)) || // ()
-                            look.match(FINAL) || look.match(ELLIPSIS) || // ...final, ...'...'
-                            look.match(TYPE_END_NO_GENERIC, PARAM_NAME) || // ...foo bar, ...foo[] _
-                            (look.match(GENERIC_TYPE_END, PARAM_NAME) && // ...> foo[], ...> foo)->
-                                    lambdaParamCont(look.pos + 2, true))) {
-                        return ParensResult.EXPLICIT_LAMBDA;
-                    }
-                    if (look.match(PARAM_NAME) && // ...foo, ...foo)->
-                            lambdaParamCont(look.pos + 1, false)) {
-                        // don't return immediately, but remember we've seen an implicit parameter
-                        // We always prefer explicit over implicit lambdas in case there's
-                        // a mix of different parameter kinds.
-                        seenImplicitParam = true;
-                        continue;
-                    }
-                }
-                if ((look.seenAnnotation && look.match(RPAREN)) || // recovery: ...@Foo)
-                        look.match(DEFINITE_TYPE_END, CAST_END) || // ...int[])
-                        look.match(IDENTIFIER, RPAREN, CAST_SUFFIX)) { // ...foo)new
+                if (allowLambda &&
+                        ((look.pos == 1 && look.match(RPAREN, ARROW)) || // () ->
+                                look.match(FINAL_OR_ELLIPSIS) || // ...final
+                                look.match(TYPE_END_NO_GENERIC, PARAM_NAME) || // ...foo bar, ...foo[] _
+                                (look.match(GENERIC_TYPE_END, PARAM_NAME) && // ...> foo[], ...> foo)->
+                                        lambdaParamCont(look.pos + 2, true)))) {
+                    return ParensResult.EXPLICIT_LAMBDA;
+                } else if (allowLambda &&
+                        look.match(PARAM_NAME) && // ...foo, ...foo)->
+                        lambdaParamCont(look.pos + 1, false)) {
+                    // Keep scanning in case a later parameter is explicitly typed.
+                    seenImplicitParam = true;
+                } else if (look.match(MONKEYS_AT, RPAREN) || // recovery: ...@Foo)
+                                look.match(DEFINITE_TYPE_END, CAST_END) || // ...int[])
+                                look.match(IDENTIFIER, RPAREN, CAST_SUFFIX)) { // ...foo)new
                     return ParensResult.CAST;
                 }
             }
-            if (look.parensDepth > 0) {
-                // nested open parens, this is an expression
-                return ParensResult.PARENS;
-            } else if (look.match(RPAREN)) {
-                // found matching closing parens, we should stop
+            if (look.genericDepth < 0 || look.bracketDepth < 0 ||
+                    !look.match(TYPE_PREFIX_TOKEN) ||
+                    look.match(LBRACKET, NOT_RBRACKET)) {
                 break;
             }
         }
@@ -1993,9 +1987,8 @@ public class JavacParser implements Parser {
      * A lookahead helps with complex disambiguation methods such as {@link #analyzeParens()} and {@link #analyzePattern(int)}.
      * A lookahead can be used to skip past the current token, usually in a loop. The {@link #next()} method advances
      * the lookup to the next speculative token. As the lookahead consumes token, it keeps track of some state,
-     * such as depth of nested parenthesis, generic types and brackets. To facilitate speculative disambiguation,
-     * a lookahead skips over annotations (but a flag can be inspected to see whether the current token skipped
-     * past any annotations).
+     * such as depth of nested parentheses, generic types and brackets. Advancing from an annotation's
+     * {@code @} skips it and any consecutive annotations.
      */
     private final class Lookahead {
         // Scanner-token index of the token being inspected.
@@ -2004,8 +1997,6 @@ public class JavacParser implements Parser {
         int genericDepth;
         int parensDepth;
         int bracketDepth;
-        boolean seenAnnotation;
-        boolean seenType;
 
         Lookahead() {
             this(0);
@@ -2020,32 +2011,44 @@ public class JavacParser implements Parser {
         }
 
         boolean match(Predicate<Token> first, Predicate<Token> second) {
-            return match(first) && JavacParser.this.match(pos + 1, second);
+            return match(first) && second.test(S.token(nextPosition(pos, token)));
         }
 
         boolean match(Predicate<Token> first, Predicate<Token> second, Predicate<Token> third) {
-            return match(first) && JavacParser.this.match(pos + 1, second, third);
+            return match(first) && matchAt(nextPosition(pos, token), second, third);
         }
 
         boolean match(Predicate<Token> first, Predicate<Token> second,
                       Predicate<Token> third, Predicate<Token> fourth) {
-            return match(first) && JavacParser.this.match(pos + 1, second, third, fourth);
+            return match(first) && matchAt(nextPosition(pos, token), second, third, fourth);
+        }
+
+        private boolean matchAt(int pos, Predicate<Token> first, Predicate<Token> second) {
+            Token token = S.token(pos);
+            return first.test(token) && second.test(S.token(nextPosition(pos, token)));
+        }
+
+        private boolean matchAt(int pos, Predicate<Token> first, Predicate<Token> second,
+                                Predicate<Token> third) {
+            Token token = S.token(pos);
+            return first.test(token) && matchAt(nextPosition(pos, token), second, third);
+        }
+
+        private int nextPosition(int pos, Token token) {
+            return token.kind == MONKEYS_AT ? skipAnnotations(pos) : pos + 1;
         }
 
         /** Processes next token. */
         boolean next() {
             if (token != null) {
-                // not first
-                seenAnnotation = token.kind == MONKEYS_AT;
-                pos = seenAnnotation ? skipAnnotation(pos) + 1 : pos + 1;
+                pos = nextPosition(pos, token);
             }
+            token = S.token(pos);
             inspectToken();
             return token.kind != EOF;
         }
 
         private void inspectToken() {
-            token = S.token(pos);
-            seenType = true;
             switch (token.kind) {
                 case LBRACKET -> bracketDepth++;
                 case RBRACKET -> bracketDepth--;
@@ -2055,11 +2058,15 @@ public class JavacParser implements Parser {
                 case GTGTGT -> genericDepth -= 3;
                 case LPAREN -> parensDepth++;
                 case RPAREN -> parensDepth--;
-                case BYTE, SHORT, INT, LONG, FLOAT, DOUBLE, BOOLEAN, CHAR, VOID,
-                     IDENTIFIER, UNDERSCORE, COMMA, EXTENDS, SUPER, DOT, AMP, ASSERT, ENUM,
-                     FINAL, ELLIPSIS, MONKEYS_AT, QUES -> { }
-                default -> seenType = false;
+                default -> { }
             }
+        }
+
+        private int skipAnnotations(int pos) {
+            do {
+                pos = skipAnnotation(pos) + 1;
+            } while (S.token(pos).kind == MONKEYS_AT);
+            return pos;
         }
 
         private int skipAnnotation(int lookahead) {
@@ -3367,6 +3374,8 @@ public class JavacParser implements Parser {
         return guard;
     }
 
+    private static final PredicateToken TYPE_PREFIX_OR_PARENS = PredicateToken.of(TYPE_PREFIX_TOKEN, LPAREN, RPAREN);
+
     PatternResult analyzePattern(int lookahead) {
         Lookahead look = new Lookahead(lookahead);
         boolean seenPattern = false;
@@ -3389,30 +3398,15 @@ public class JavacParser implements Parser {
                 }
             }
 
-            if (look.parensDepth == 0) {
-                boolean labelEnd = false;
-                if (look.match(ARROW) || // ... ->
-                        look.match(COLON)) { // ... :
-                    // always signal end of label
-                    labelEnd = true;
-                } else if (look.genericDepth == 0) {
-                    if (look.match(RPAREN) || // ( ... )
-                            look.match(COMMA) || // ... ,
-                            (look.match(named(names.when)) && seenPattern)) { // ... when
-                        labelEnd = true;
-                    }
-                }
-                if (labelEnd) {
-                    break;
-                }
-            } else if (look.match(ARROW)) { // ( ... ->
+            if (look.parensDepth != 0 && look.match(ARROW)) { // ( ... ->
                 // treat as lambda expression
                 return PatternResult.EXPRESSION;
             }
-            if (!look.seenType ||
+            if ((look.parensDepth == 0 && look.genericDepth == 0 &&
+                    (look.match(RPAREN) || look.match(COMMA) ||
+                            (seenPattern && look.match(named(names.when))))) ||
+                    !look.match(TYPE_PREFIX_OR_PARENS) ||
                     look.match(LBRACKET, NOT_RBRACKET)) {
-                // we are seeing an expression, stop
-                // for recovery, we could still classify as a pattern
                 break;
             }
         }
