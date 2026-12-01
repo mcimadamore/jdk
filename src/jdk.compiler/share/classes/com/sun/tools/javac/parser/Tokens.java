@@ -92,33 +92,31 @@ public class Tokens {
      * that the predicate can match. Provides specialized {@link #and(Predicate)},
      * {@link #or(Predicate)} and {@link #negate()} operations.
      */
-    @FunctionalInterface
     public interface PredicateToken extends Predicate<Token> {
-        EnumSet<TokenKind> kinds();
+        long lomask();
+        long himask();
 
         static PredicateToken of(PredicateToken... alternatives) {
-            EnumSet<TokenKind> kinds = EnumSet.noneOf(TokenKind.class);
+            long lomask = 0L;
+            long himask = 0L;
             for (PredicateToken alternative : alternatives) {
-                if (alternative instanceof TokenKind kind) {
-                    kinds.add(kind);
-                } else {
-                    kinds.addAll(alternative.kinds());
-                }
+                lomask |= alternative.lomask();
+                himask |= alternative.himask();
             }
-            return of(kinds);
+            return of(lomask, himask);
         }
 
         @Override
         default boolean test(Token token) {
-            return kinds().contains(token.kind);
+            return (lomask() & token.kind.lomask() |
+                    himask() & token.kind.himask()) != 0;
         }
 
         @Override
         default Predicate<Token> or(Predicate<? super Token> other) {
             if (other instanceof PredicateToken tokens) {
-                EnumSet<TokenKind> combined = kinds().clone();
-                combined.addAll(tokens.kinds());
-                return of(combined);
+                return of(lomask() | tokens.lomask(),
+                        himask() | tokens.himask());
             }
             return Predicate.super.or(other);
         }
@@ -126,20 +124,20 @@ public class Tokens {
         @Override
         default Predicate<Token> and(Predicate<? super Token> other) {
             if (other instanceof PredicateToken tokens) {
-                EnumSet<TokenKind> combined = kinds().clone();
-                combined.retainAll(tokens.kinds());
-                return of(combined);
+                return of(lomask() & tokens.lomask(),
+                        himask() & tokens.himask());
             }
             return Predicate.super.and(other);
         }
 
         @Override
         default PredicateToken negate() {
-            return of(EnumSet.complementOf(kinds()));
+            return of(~lomask(), ~himask());
         }
 
-        private static PredicateToken of(EnumSet<TokenKind> kinds) {
-            return () -> kinds;
+        private static PredicateToken of(long lomask, long himask) {
+            record MaskPredicate(long lomask, long himask) implements PredicateToken { }
+            return new MaskPredicate(lomask, himask);
         }
     }
 
@@ -266,6 +264,7 @@ public class Tokens {
 
         public final String name;
         public final Tag tag;
+        public final long lomask, himask;
 
         TokenKind() {
             this(null, Tag.DEFAULT);
@@ -282,6 +281,9 @@ public class Tokens {
         TokenKind(String name, Tag tag) {
             this.name = name;
             this.tag = tag;
+            boolean lo = ordinal() < 64;
+            this.lomask = lo ? (1L << ordinal()) : 0;
+            this.himask = lo ? 0 : (1L << (ordinal() - 64));
         }
 
         public String toString() {
@@ -326,8 +328,13 @@ public class Tokens {
         }
 
         @Override
-        public EnumSet<TokenKind> kinds() {
-            return EnumSet.of(this);
+        public long lomask() {
+            return lomask;
+        }
+
+        @Override
+        public long himask() {
+            return himask;
         }
     }
 
