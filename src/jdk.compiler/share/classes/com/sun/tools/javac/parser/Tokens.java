@@ -92,7 +92,7 @@ public class Tokens {
      * that the predicate can match. Provides specialized {@link #and(Predicate)},
      * {@link #or(Predicate)} and {@link #negate()} operations.
      */
-    public interface PredicateToken extends Predicate<Token> {
+    public interface PredicateToken extends Predicate<TokenKind> {
         long lomask();
         long himask();
 
@@ -107,13 +107,13 @@ public class Tokens {
         }
 
         @Override
-        default boolean test(Token token) {
-            return (lomask() & token.kind.lomask() |
-                    himask() & token.kind.himask()) != 0;
+        default boolean test(TokenKind kind) {
+            return (lomask() & kind.lomask() |
+                    himask() & kind.himask()) != 0;
         }
 
         @Override
-        default Predicate<Token> or(Predicate<? super Token> other) {
+        default Predicate<TokenKind> or(Predicate<? super TokenKind> other) {
             if (other instanceof PredicateToken tokens) {
                 return of(lomask() | tokens.lomask(),
                         himask() | tokens.himask());
@@ -122,7 +122,7 @@ public class Tokens {
         }
 
         @Override
-        default Predicate<Token> and(Predicate<? super Token> other) {
+        default Predicate<TokenKind> and(Predicate<? super TokenKind> other) {
             if (other instanceof PredicateToken tokens) {
                 return of(lomask() & tokens.lomask(),
                         himask() & tokens.himask());
@@ -323,8 +323,8 @@ public class Tokens {
         }
 
         @Override
-        public boolean test(Token token) {
-            return this == token.kind;
+        public boolean test(TokenKind kind) {
+            return this == kind;
         }
 
         @Override
