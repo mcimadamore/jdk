@@ -1996,14 +1996,10 @@ public class JavacParser implements Parser {
      * past any annotations).
      */
     private final class Lookahead {
-        // Scanner-token index of the token being inspected.
-        int pos;
-        // Whether the last next() skipped annotations immediately before the current token.
-        boolean seenAnnotation;
-        Token token;
-        int genericDepth;
-        int parensDepth;
-        int bracketDepth;
+        int pos; // current lexer position
+        Token token; // current token
+        boolean seenAnnotation; // did we skip over an entire annotation?
+        int genericDepth, parensDepth, bracketDepth; // track of parens/bracket/generic nesting level
 
         Lookahead() {
             this(0);
